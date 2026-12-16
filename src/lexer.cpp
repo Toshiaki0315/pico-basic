@@ -71,6 +71,18 @@ static const char* const BUILTIN_NAMES[] = {
     "PIN", "ADIN", "ACCEL", "GYRO",
 };
 
+static constexpr int KEYWORD_COUNT = (int)(sizeof(KEYWORDS) / sizeof(KEYWORDS[0]));
+
+int keyword_count() { return KEYWORD_COUNT; }
+
+const char* keyword_name(int index) {
+    return (index >= 0 && index < KEYWORD_COUNT) ? KEYWORDS[index].name : nullptr;
+}
+
+TokenType keyword_type(int index) {
+    return (index >= 0 && index < KEYWORD_COUNT) ? KEYWORDS[index].type : TokenType::END_OF_FILE;
+}
+
 static bool lookup_keyword(const char* name, TokenType& out) {
     for (const Keyword& k : KEYWORDS) {
         if (strcmp(name, k.name) == 0) { out = k.type; return true; }
@@ -78,7 +90,7 @@ static bool lookup_keyword(const char* name, TokenType& out) {
     return false;
 }
 
-static bool is_builtin_name(const char* name) {
+bool is_builtin_name(const char* name) {
     for (const char* b : BUILTIN_NAMES) {
         if (strcmp(name, b) == 0) return true;
     }
@@ -327,14 +339,14 @@ static LexStep lex_line_comment(const char* src, int len, int& pos, TokenList& o
 
 // ---- 本体 ----
 
-TokenList lex(const char* source) {
+void lex_into(const char* source, TokenList& out) {
     // 試す順。ラベルは乗算より先に置くこと（どちらも '*' で始まる）
     static const LexRule RULES[] = {
         lex_string, lex_number, lex_radix_number, lex_word,
         lex_line_comment, lex_label, lex_operator,
     };
 
-    TokenList out;
+    out.size = 0;
     int len = (int)strlen(source);
     int pos = 0;
 
@@ -356,5 +368,10 @@ TokenList lex(const char* source) {
     } else {
         out.tokens[MAX_TOKENS_PER_LINE - 1] = {TokenType::END_OF_FILE, ""};
     }
+}
+
+TokenList lex(const char* source) {
+    TokenList out;
+    lex_into(source, out);
     return out;
 }

@@ -1,4 +1,5 @@
 #include "parser_internal.h"
+#include "token_pool.h"
 #include "parser.h"
 #include <stdexcept>
 #include <cstring>
@@ -248,12 +249,13 @@ static void skip_to_matching_wend(const TokenList& tokens, int pos_after_cond) {
         }
     }
     int line = current_line;
+    TokenListLease lease; // 16KB 超なのでスタックに積まない
     while (true) {
         uint16_t idx = get_next_program_line(line);
         if (idx == 0xFFFF) throw std::runtime_error("WHILE without WEND");
         line = prog_line_no(idx);
-        static TokenList t; // TokenList は大きいのでスタックに積まない
-        t = get_detokenized_line(find_program_line(line));
+        get_detokenized_line(find_program_line(line), lease.get());
+        const TokenList& t = lease.get();
         for (int k = 0; k < t.size; k++) {
             if (t.tokens[k].type == TokenType::WHILE) depth++;
             else if (t.tokens[k].type == TokenType::WEND) {

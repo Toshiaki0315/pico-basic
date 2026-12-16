@@ -2,7 +2,9 @@
 // Tests for: 2D arrays, 8-char variable names, string heap in-place update
 #include <gtest/gtest.h>
 #include "parser.h"
+#include "lexer.h"
 #include "mock_hal_display.h"
+#include <string>
 
 class AdvancedFeaturesNewTest : public ::testing::Test {
 protected:
@@ -226,4 +228,63 @@ TEST_F(AdvancedFeaturesNewTest, StringArrayInPlace) {
     store_line(40, lex("PRINT S$(0)"));
     parse_and_execute(lex("RUN"));
     EXPECT_EQ(mock_hal::get_raw_print_buffer(), "HI\n");
+}
+
+// =============================================================
+// DIM の大きさ検査（桁あふれ）
+//
+// 要素数 * 8 を uint16_t に入れてから検査すると、10001 * 8 = 80008 が
+// 14472 に折り返って検査を素通りする。その先の書き込みはアドレスも
+// 折り返すので、プログラム本文を壊す。
+// =============================================================
+
+// 本文を 1 行置いて、DIM のあとも無事かを見る
+static std::string program_after_dim(const char* dim_line) {
+    clear_program();
+    mock_hal::reset();
+    parse_and_execute(lex("10 PRINT \"CANARY\""));
+    mock_hal::reset();
+    parse_and_execute(lex(dim_line));   // 失敗してもここでは判定しない
+    mock_hal::reset();
+    parse_and_execute(lex("LIST"));
+    return mock_hal::get_raw_print_buffer();
+}
+
+TEST_F(AdvancedFeaturesNewTest, DimAtHeapLimitIsAccepted) {
+    // 配列ヒープは 20480 バイト = 2560 要素ちょうど
+    mock_hal::reset();
+    parse_and_execute(lex("DIM A(2559)"));
+    EXPECT_EQ(mock_hal::get_raw_print_buffer(), "");
+}
+
+TEST_F(AdvancedFeaturesNewTest, DimJustOverHeapLimitIsRejected) {
+    mock_hal::reset();
+    parse_and_execute(lex("DIM A(2560)"));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("Array Heap Full"), std::string::npos);
+}
+
+TEST_F(AdvancedFeaturesNewTest, HugeDimIsRejectedAndLeavesProgramIntact) {
+    mock_hal::reset();
+    parse_and_execute(lex("DIM A(10000)"));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("Array Heap Full"), std::string::npos)
+        << "10001*8 が uint16_t で折り返って検査を素通りしている";
+    EXPECT_EQ(program_after_dim("DIM A(10000)"), "10 PRINT \"CANARY\"\n")
+        << "プログラム本文が壊れた";
+}
+
+TEST_F(AdvancedFeaturesNewTest, HugeTwoDimIsRejectedAndLeavesProgramIntact) {
+    // 盤面として自然に書く大きさ。301*301*8 = 724808 が折り返る
+    mock_hal::reset();
+    parse_and_execute(lex("DIM E(300,300)"));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("Array Heap Full"), std::string::npos);
+    EXPECT_EQ(program_after_dim("DIM E(300,300)"), "10 PRINT \"CANARY\"\n")
+        << "プログラム本文が壊れた";
+}
+
+TEST_F(AdvancedFeaturesNewTest, AbsurdDimDoesNotOverflowTheMultiplication) {
+    // 要素数そのものが int を溢れさせる大きさ。float から int への変換が
+    // 未定義にならないよう、添字の時点で断る
+    mock_hal::reset();
+    parse_and_execute(lex("DIM A(2000000000)"));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("Invalid Array Size"), std::string::npos);
 }

@@ -93,7 +93,24 @@ struct TokenList {
 };
 
 /**
- * @brief 1 行のソースをトークン列に変換する。
+ * @brief 1 行を字句解析して、呼び出し側が用意した入れ物に書く。
+ *
+ * TokenList は 16KB 以上あるので、値で返すと呼び出し側のスタックにその場所が
+ * できる。実機のスタックは数 KB しか想定されていないため、インタプリタの
+ * 実行経路ではこちらに `TokenListLease`（src/token_pool.h）の枠を渡すこと。
+ *
+ * @param source 終端済みの 1 行
+ * @param out 書き込み先。呼び出し前の内容は捨てられる
+ * @throws std::runtime_error 変数名の規則に反する語、不正な &- リテラル
+ */
+void lex_into(const char* source, TokenList& out);
+
+/**
+ * @brief 1 行のソースをトークン列に変換して返す。
+ *
+ * 戻り値が 16KB 超あるため、インタプリタの実行経路では使わないこと
+ * （lex_into() を使う）。テストや一時的な解析のための薄い包み。
+ *
  * @param source 解析する 1 行。改行は含めないこと
  *               （REM は行末までを本文に取り込むため、残っていると混ざる）
  * @return トークン列。末尾には必ず END_OF_FILE が入る。
@@ -101,3 +118,37 @@ struct TokenList {
  * @throws std::runtime_error 変数名の規則に反する語、不正な &- リテラル
  */
 TokenList lex(const char* source);
+
+// ---------------------------------------------------------
+// キーワード表の列挙。
+//
+// `token_type_to_string()` に載せ忘れた命令は LIST と SAVE で本文が空になり、
+// 保存したプログラムから命令が消える（LOCATE などで実際に起きた）。
+// 表を外から数えられるようにして、網羅をテストで保証する。
+// ---------------------------------------------------------
+/**
+ * @brief 組み込み関数名か（TAB を含む）。式評価側とこの表を共有する
+ * @param name 大文字化済みの語
+ * @return 組み込み関数名なら true
+ */
+bool is_builtin_name(const char* name);
+
+/**
+ * @brief キーワード表の要素数
+ * @return 登録されているキーワードの数
+ */
+int keyword_count();
+
+/**
+ * @brief キーワード表の名前
+ * @param index 0 以上 keyword_count() 未満
+ * @return キーワードの綴り。index が範囲外なら nullptr
+ */
+const char* keyword_name(int index);
+
+/**
+ * @brief キーワード表のトークン種別
+ * @param index 0 以上 keyword_count() 未満
+ * @return トークン種別。index が範囲外なら TokenType::END_OF_FILE
+ */
+TokenType keyword_type(int index);

@@ -1,4 +1,5 @@
 #include "repl.h"
+#include "token_pool.h"
 #include "kana_utf8.h"
 #include "line_input.h"
 #include "hal_display.h"
@@ -129,7 +130,9 @@ static bool repl_store_auto_line(const char* buffer, int base, int length) {
     if (empty) return false;
 
     try {
-        parse_and_execute(lex(buffer)); // 行を格納する
+        TokenListLease lease; // 16KB 超なのでスタックに積まない
+        lex_into(buffer, lease.get());
+        parse_and_execute(lease.get()); // 行を格納する
     } catch (const std::exception& e) {
         report_repl_error(e);
     }
@@ -199,7 +202,9 @@ void repl_start() {
         // std::terminate でインタプリタごと落ち、電源を切るしかなくなる
         try {
             // 行番号つきなら格納されるだけ。そのときは Ready を出さない
-            bool line_stored = parse_and_execute(lex(input_buffer));
+            TokenListLease lease; // 同上
+            lex_into(input_buffer, lease.get());
+            bool line_stored = parse_and_execute(lease.get());
             // ダイレクトモードで SYNC OFF のままにすると、以降のキー入力の
             // エコーまで画面に出なくなる。Ready に戻る前に必ず解除する
             hal_display_set_deferred(false);

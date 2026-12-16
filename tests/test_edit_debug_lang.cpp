@@ -294,3 +294,57 @@ TEST_F(EditDebugLangTest, ListStillPrintsShortLinesInFull) {
     run("LIST");
     EXPECT_EQ(out(), "10 PRINT \"HELLO\" : REM NOTE\n") << out();
 }
+
+// =============================================================
+// LIST / SAVE が命令を落とさないこと
+//
+// token_type_to_string() に載っていない命令は本文が空になり、LIST から
+// 消えるだけでなく SAVE したファイルからも消える（LOAD すると戻らない）。
+// 表の網羅をキーワード表と突き合わせて機械的に確かめる。
+// =============================================================
+
+TEST_F(EditDebugLangTest, EveryKeywordRendersBackToSource) {
+    for (int i = 0; i < keyword_count(); i++) {
+        TokenType ty = keyword_type(i);
+        const char* rendered = token_type_to_string(ty);
+        EXPECT_STRNE(rendered, "")
+            << "キーワード '" << keyword_name(i)
+            << "' が token_type_to_string() に無い。LIST と SAVE で消える";
+    }
+}
+
+TEST_F(EditDebugLangTest, LocateSurvivesListRoundTrip) {
+    run("10 LOCATE 5, 5");
+    mock_hal::reset();
+    run("LIST");
+    EXPECT_EQ(out(), "10 LOCATE 5 , 5\n");
+}
+
+TEST_F(EditDebugLangTest, FileCommandsSurviveListRoundTrip) {
+    run("10 BRIGHTNESS 50");
+    run("20 KILL \"A.BAS\"");
+    run("30 NAME \"A.BAS\" AS \"B.BAS\"");
+    mock_hal::reset();
+    run("LIST");
+    std::string s = out();
+    EXPECT_NE(s.find("BRIGHTNESS"), std::string::npos) << s;
+    EXPECT_NE(s.find("KILL"), std::string::npos) << s;
+    EXPECT_NE(s.find("NAME"), std::string::npos) << s;
+    EXPECT_NE(s.find("AS"), std::string::npos) << s;
+}
+
+// =============================================================
+// RENUM が RESUME の飛び先も書き換えること
+// =============================================================
+
+TEST_F(EditDebugLangTest, RenumRewritesResumeTarget) {
+    run("5 ON ERROR GOTO 9");
+    run("7 PRINT 1");
+    run("9 RESUME 7");
+    run("RENUM");          // 5,7,9 -> 10,20,30
+    mock_hal::reset();
+    run("LIST");
+    std::string s = out();
+    EXPECT_NE(s.find("30 RESUME 20"), std::string::npos)
+        << "RESUME の飛び先が古い行番号のまま: " << s;
+}

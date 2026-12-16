@@ -15,6 +15,25 @@ uint16_t array_heap_inner_ptr = DATA_HEAP_BASE;
 // Memory Compact Storage Helpers
 // ---------------------------------------------------------
 
+// 文字列ヒープから読む。
+//
+// ポインタは論理メモリ上のバイトなので、POKE やヒープの破損で嘘の値になりうる。
+// そのまま strncpy すると 64KB の配列の外まで読む。範囲を確かめ、終端が
+// 見つからない場合でも配列の末尾で止める。
+static void read_heap_string(uint16_t str_ptr, char* out, size_t out_size) {
+    out[0] = '\0';
+    if (out_size == 0) return;
+    uint32_t body = (uint32_t)str_ptr + 2;
+    if (str_ptr < STRING_HEAP_BASE || body >= sizeof(logical_memory)) return;
+
+    size_t avail = sizeof(logical_memory) - body; // 配列の末尾までの長さ
+    size_t limit = out_size - 1;
+    if (limit > avail) limit = avail;
+    // 終端がある保証を型では持てないので、上限を渡す strncpy を使う
+    strncpy(out, (const char*)&logical_memory[body], limit);
+    out[limit] = '\0';
+}
+
 static void write_compact_value(uint16_t addr, const Value& val) {
     if (val.type == Value::Type::STR) {
         uint8_t old_type   = logical_memory[addr + 8];
@@ -65,10 +84,7 @@ static Value read_compact_value(uint16_t addr) {
     } else if (v.type == Value::Type::STR) {
         uint16_t str_ptr;
         memcpy(&str_ptr, &logical_memory[addr + 10], 2);
-        // ここは copy_string ではなく strncpy。読み出し元は論理メモリの生バイトで、
-        // 127 バイト以内に終端がある保証を型では持てないため、上限を渡して止める
-        strncpy(v.str_val, (const char*)&logical_memory[str_ptr + 2], 127);
-        v.str_val[127] = '\0';
+        read_heap_string(str_ptr, v.str_val, sizeof(v.str_val));
     }
     return v;
 }
@@ -233,10 +249,7 @@ Value read_heap_value(uint16_t addr) {
     } else if (v.type == Value::Type::STR) {
         uint16_t str_ptr;
         memcpy(&str_ptr, &logical_memory[addr + 4], 2);
-        // ここは copy_string ではなく strncpy。読み出し元は論理メモリの生バイトで、
-        // 127 バイト以内に終端がある保証を型では持てないため、上限を渡して止める
-        strncpy(v.str_val, (const char*)&logical_memory[str_ptr + 2], 127);
-        v.str_val[127] = '\0';
+        read_heap_string(str_ptr, v.str_val, sizeof(v.str_val));
     }
     return v;
 }

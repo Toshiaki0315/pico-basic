@@ -1,4 +1,5 @@
 #include "parser_internal.h"
+#include "token_pool.h"
 #include "hal_display.h"
 #include "hal_sdcard.h"
 #include "line_input.h"
@@ -283,13 +284,15 @@ void execute_save(const TokenList& tokens, int& pos) {
     if (!fp) throw std::runtime_error("File Error: Cannot open file for writing");
     
     uint16_t ptr = MEMORY_TEXT_BASE;
+    TokenListLease lease; // 16KB 超なのでスタックに積まない
     while (true) {
         if (logical_memory[ptr+2] == 0 && logical_memory[ptr+3] == 0 && ptr != MEMORY_TEXT_BASE) break;
 
         uint16_t line_num = prog_line_no(ptr);
         hal_file_printf(fp, "%d", line_num);
 
-        TokenList t = get_detokenized_line(ptr); // from program_manager.cpp
+        get_detokenized_line(ptr, lease.get()); // from program_manager.cpp
+        const TokenList& t = lease.get();
         for (int i=0; i<t.size; i++) {
             if (t.tokens[i].type == TokenType::END_OF_FILE) break;
             // 書き戻しは LIST と同じ関数に任せる。ここで独自に組み立てていた
@@ -323,6 +326,9 @@ void execute_load(const TokenList& tokens, int& pos) {
     
     clear_program();
     char line_buf[256];
+    // 行全体と、行番号を外した残りを同時に持つので 2 枚借りる
+    TokenListLease line_lease;
+    TokenListLease rest_lease;
     while (hal_file_gets(line_buf, sizeof(line_buf), fp)) {
         // 行末の改行を落としてから字句解析する。REM は行末までを本文として
         // 取り込むので、残っていると改行そのものがコメントに入り、保存と
@@ -332,10 +338,11 @@ void execute_load(const TokenList& tokens, int& pos) {
         while (len > 0 && (line_buf[len-1] == '\n' || line_buf[len-1] == '\r'))
             line_buf[--len] = '\0';
 
-        TokenList t = lex(line_buf);
+        lex_into(line_buf, line_lease.get());
+        const TokenList& t = line_lease.get();
+        TokenList& remainder = rest_lease.get();
         if (t.size > 0 && t.tokens[0].type == TokenType::NUMBER) {
             int line_num = atoi(t.tokens[0].text);
-            TokenList remainder;
             int j = 0;
             for (int i = 1; i < t.size; i++) {
                 if (t.tokens[i].type == TokenType::END_OF_FILE) break;

@@ -10,6 +10,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
+#include <cerrno>
+#include <climits>
 
 static int to_int_operand(const Value& v, const char* op);
 
@@ -19,18 +21,14 @@ void require_token(const TokenList& tokens, int& pos, TokenType expected, const 
     }
 }
 
+// 組み込み関数名かどうか。表は字句解析側（lexer.cpp）に 1 つだけ置いてある。
+// ここに写しを持つと、関数を足したときに片方だけ直して食い違う。
+//
+// TAB だけは別扱い。字句解析では変数名の検査を飛ばすために表へ入れてあるが、
+// 式の中の関数ではなく PRINT の書式指定なので、式評価は担当しない。
 static bool is_builtin_function(const char* name) {
-    static const char* const NAMES[] = {
-        "ABS", "INT", "RND", "SGN", "SQR", "SIN", "COS", "TAN", "LOG", "EXP",
-        "LEN", "MID$", "LEFT$", "RIGHT$", "CHR$", "ASC", "VAL", "STR$",
-        "PEEK", "TOUCH",
-        "INSTR", "STRING$", "SPACE$", "HEX$", "POINT", "EOF", "BATTERY",
-        "PIN", "ADIN", "ACCEL", "GYRO",
-    };
-    for (const char* n : NAMES) {
-        if (strcmp(name, n) == 0) return true;
-    }
-    return false;
+    if (strcmp(name, "TAB") == 0) return false;
+    return is_builtin_name(name);
 }
 
 // 引数の数・型が合わないときの共通エラー（メッセージは従来と同一）
@@ -102,8 +100,8 @@ static Value eval_math_function(const char* var_name, Value* args, int arg_count
     return Value();
 }
 
-// 文字列
-static Value eval_string_function(const char* var_name, Value* args, int arg_count, bool& handled) {
+// 文字列から取り出す・探す
+static Value eval_string_slice_function(const char* var_name, Value* args, int arg_count, bool& handled) {
     handled = true;
     if (strcmp(var_name, "LEN") == 0) {
         need_args(arg_count == 1 && args[0].type == Value::Type::STR, "LEN");
@@ -136,22 +134,6 @@ static Value eval_string_function(const char* var_name, Value* args, int arg_cou
         if (len < 0) len = 0;
         if (len >= s_len) return Value(s);
         return Value(s + s_len - len);
-    } else if (strcmp(var_name, "CHR$") == 0) {
-        need_args(arg_count == 1 && args[0].is_numeric(), "CHR$");
-        char buf[2] = {(char)args[0].num_val, '\0'};
-        return Value(buf);
-    } else if (strcmp(var_name, "ASC") == 0) {
-        need_args(arg_count == 1 && args[0].type == Value::Type::STR, "ASC");
-        if (args[0].str_val[0] == '\0') return Value(0.0f);
-        return Value((float)static_cast<unsigned char>(args[0].str_val[0]));
-    } else if (strcmp(var_name, "VAL") == 0) {
-        need_args(arg_count == 1 && args[0].type == Value::Type::STR, "VAL");
-        return Value((float)atof(args[0].str_val));
-    } else if (strcmp(var_name, "STR$") == 0) {
-        need_args(arg_count == 1 && args[0].is_numeric(), "STR$");
-        char buf[32];
-        snprintf(buf, sizeof(buf), "%g", args[0].num_val);
-        return Value(buf);
     } else if (strcmp(var_name, "INSTR") == 0) {
         // INSTR(文字列, 検索語) または INSTR(開始位置, 文字列, 検索語)。1 始まり、無ければ 0
         int start = 1;
@@ -171,6 +153,31 @@ static Value eval_string_function(const char* var_name, Value* args, int arg_cou
         if (nee->str_val[0] == '\0') return Value(start); // 空文字列は開始位置に一致
         const char* found = strstr(hay->str_val + (start - 1), nee->str_val);
         return Value(found ? (int)(found - hay->str_val) + 1 : 0);
+    }
+
+    handled = false; // どれにも当たらなかった
+    return Value();
+}
+
+// 文字列を作る・型を変換する
+static Value eval_string_build_function(const char* var_name, Value* args, int arg_count, bool& handled) {
+    handled = true;
+    if (strcmp(var_name, "CHR$") == 0) {
+        need_args(arg_count == 1 && args[0].is_numeric(), "CHR$");
+        char buf[2] = {(char)args[0].num_val, '\0'};
+        return Value(buf);
+    } else if (strcmp(var_name, "ASC") == 0) {
+        need_args(arg_count == 1 && args[0].type == Value::Type::STR, "ASC");
+        if (args[0].str_val[0] == '\0') return Value(0.0f);
+        return Value((float)static_cast<unsigned char>(args[0].str_val[0]));
+    } else if (strcmp(var_name, "VAL") == 0) {
+        need_args(arg_count == 1 && args[0].type == Value::Type::STR, "VAL");
+        return Value((float)atof(args[0].str_val));
+    } else if (strcmp(var_name, "STR$") == 0) {
+        need_args(arg_count == 1 && args[0].is_numeric(), "STR$");
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%g", args[0].num_val);
+        return Value(buf);
     } else if (strcmp(var_name, "STRING$") == 0) {
         // STRING$(個数, 文字列) / STRING$(個数, 文字コード) — 先頭 1 文字を繰り返す
         need_args(arg_count == 2 && args[0].is_numeric(), "STRING$");
@@ -302,7 +309,8 @@ static Value eval_file_function(const char* var_name, Value* args, int arg_count
 static Value evaluate_builtin_function(const char* var_name, Value* args, int arg_count) {
     using Group = Value (*)(const char*, Value*, int, bool&);
     static const Group GROUPS[] = {
-        eval_math_function, eval_string_function, eval_device_function, eval_file_function,
+        eval_math_function, eval_string_slice_function, eval_string_build_function,
+        eval_device_function, eval_file_function,
     };
     for (Group group : GROUPS) {
         bool handled = false;
@@ -408,12 +416,23 @@ static Value parse_factor(const TokenList& tokens, int& pos) {
             long v = strtol(t.text + 2, nullptr, (t.text[1] == 'H') ? 16 : 2);
             return Value((int)v);
         }
-        float fv = (float)atof(t.text);
         bool has_dot = false;
         for (int i = 0; t.text[i]; i++) if (t.text[i] == '.') { has_dot = true; break; }
-        if (!has_dot && fv >= -2147483648.0f && fv <= 2147483647.0f)
-            return Value((int)(int)fv);
-        return Value(fv);
+
+        // 小数点が無ければ整数として読む。
+        //
+        // float を経由して int に落とす書き方だと、2^24 を超えた時点で値が
+        // 丸まる（2147483647 は float では 2^31 になる）。範囲の判定も丸めた値で
+        // 行うことになり、int に収まらない値を int へ変換してしまう。
+        // strtol で直接読み、収まらないものだけ float に落とす
+        if (!has_dot) {
+            errno = 0;
+            char* end = nullptr;
+            long v = strtol(t.text, &end, 10);
+            if (errno != ERANGE && v >= INT_MIN && v <= INT_MAX)
+                return Value((int)v);
+        }
+        return Value((float)atof(t.text));
     }
     if (t.type == TokenType::STRING) {
         pos++; return Value((const char*)t.text);

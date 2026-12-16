@@ -1,4 +1,5 @@
 #include "parser_internal.h"
+#include "token_pool.h"
 #include "hal_display.h"
 #include "line_input.h"
 #include "kana_utf8.h"
@@ -175,7 +176,9 @@ void execute_delete(const TokenList& tokens, int& pos) {
             ptr = next;
         }
     }
-    TokenList empty;
+    TokenListLease lease;             // 空のまま渡すと store_line が行を消す
+    TokenList& empty = lease.get();
+    empty.size = 0;
     for (int i = 0; i < n; i++) store_line(targets[i], empty);
 }
 
@@ -202,13 +205,24 @@ Value call_user_func(const char* name, const Value& arg) {
     static int depth = 0;
     UserFunc* f = find_user_func(name);
     if (!f) throw std::runtime_error("Undefined user function");
-    if (depth >= 24) throw std::runtime_error("FN recursion too deep");
+    // 再帰 1 段につき入れ物を 1 つ借りる。24 のような根拠の無い上限にすると、
+    // 実機ではそこへ届く前にメモリが尽きる。
+    // 実行経路（REPL の行・実行中の行）が既に何枚か使っているので、プールを
+    // 使い切る手前で止めて FN 向けの文言を出す。枠切れの汎用メッセージより
+    // 原因が分かるため
+    static constexpr int MAX_FN_DEPTH = 3;
+    static_assert(MAX_FN_DEPTH < TOKEN_POOL_SIZE, "token_pool の枠数より小さく保つこと");
+    if (depth >= MAX_FN_DEPTH) throw std::runtime_error("FN recursion too deep");
 
     // 仮引数の元の値を退避（呼び出し後に復元してスコープを守る）
     Value saved; bool had = get_variable(f->param, saved);
     set_variable(f->param, arg);
 
-    TokenList body = lex(f->body);
+    // 本体は借り物の入れ物に字句解析する。再帰すると 1 段ごとに 1 枚使うので、
+    // 深すぎる再帰は枠切れとして止まる（スタックを食い潰すより先に分かる）
+    TokenListLease lease;
+    lex_into(f->body, lease.get());
+    const TokenList& body = lease.get();
     int p = 0;
     depth++;
     Value result;
@@ -273,6 +287,37 @@ void execute_read(const TokenList& tokens, int& pos) {
     }
 }
 
+// DIM の添字上限を 1 つ読む。
+//
+// float を直接 int へ落とすと、値が int の範囲を超えたときの結果が未定義になる。
+// 配列ヒープは 20KB しか無く 65535 要素すら入らないので、そこで先に断る。
+static int parse_dim_size(const TokenList& tokens, int& pos) {
+    Value v = parse_relation(tokens, pos);
+    if (!v.is_numeric() || v.num_val < 0 || v.num_val > 65534.0f)
+        throw std::runtime_error("Syntax Error: Invalid Array Size");
+    return static_cast<int>(v.num_val) + 1;
+}
+
+// 配列表からこの名前の枠を確保する。
+//
+// 同じ名前が既にあればエラーにする。以前の領域を解放する術が無いので、
+// 黙って作り直すとヒープを二重に消費する（Hu-BASIC と同じ扱い。
+// やり直したいときは CLEAR / NEW、または RUN で初期化される）。
+static uint16_t reserve_array_slot(const char* var_name) {
+    for (int i = 0; i < MAX_VARIABLES; ++i) {
+        uint16_t addr = ARRAY_TABLE_BASE + (i * 16);
+        if (logical_memory[addr + 8] != 0 &&
+            strncmp((const char*)&logical_memory[addr], var_name, 8) == 0) {
+            throw std::runtime_error("Duplicate definition: array already dimensioned");
+        }
+    }
+    for (int i = 0; i < MAX_VARIABLES; ++i) {
+        uint16_t addr = ARRAY_TABLE_BASE + (i * 16);
+        if (logical_memory[addr + 8] == 0) return addr;
+    }
+    throw std::runtime_error("Out of Memory: Too many arrays");
+}
+
 void execute_dim(const TokenList& tokens, int& pos) {
     pos++; 
     require_token(tokens, pos, TokenType::IDENTIFIER, "Syntax Error: Expected identifier after DIM");
@@ -282,55 +327,30 @@ void execute_dim(const TokenList& tokens, int& pos) {
     
     require_token(tokens, pos, TokenType::LPAREN, "Syntax Error: Expected '(' after DIM variable");
     pos++;
-    Value size1_val = parse_relation(tokens, pos);
-    if (!size1_val.is_numeric() || size1_val.num_val < 0)
-        throw std::runtime_error("Syntax Error: Invalid Array Size");
-    int dim1_count = static_cast<int>(size1_val.num_val) + 1;
+    int dim1_count = parse_dim_size(tokens, pos);
 
     int dim2_count = 0;
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        Value size2_val = parse_relation(tokens, pos);
-        if (!size2_val.is_numeric() || size2_val.num_val < 0)
-            throw std::runtime_error("Syntax Error: Invalid Array Size");
-        dim2_count = static_cast<int>(size2_val.num_val) + 1;
+        dim2_count = parse_dim_size(tokens, pos);
     }
 
     require_token(tokens, pos, TokenType::RPAREN, "Syntax Error: Expected ')' in DIM");
     pos++;
 
-    int ndim           = (dim2_count > 0) ? 2 : 1;
-    int arr_size_count = (ndim == 2) ? dim1_count * dim2_count : dim1_count;
-    uint16_t total_bytes = (uint16_t)(arr_size_count * 8);
-    if (array_heap_inner_ptr + total_bytes > STRING_HEAP_BASE)
+    int ndim = (dim2_count > 0) ? 2 : 1;
+    // 要素数も必要バイト数も long で持つ。int や uint16_t に入れてから検査すると
+    // 桁あふれで小さな値に化け、検査を素通りした先の書き込みがアドレスごと
+    // 折り返してプログラム本文を壊す（DIM A(10000) / DIM E(300,300) で実際に起きた）
+    long elements = (ndim == 2) ? (long)dim1_count * dim2_count : (long)dim1_count;
+    long need_bytes = elements * 8;
+    if ((long)array_heap_inner_ptr + need_bytes > (long)STRING_HEAP_BASE)
         throw std::runtime_error("Out of Memory: Array Heap Full");
 
-    uint16_t table_addr = 0xFFFF;
-    for (int i = 0; i < MAX_VARIABLES; ++i) {
-        uint16_t addr = ARRAY_TABLE_BASE + (i * 16);
-        if (logical_memory[addr + 8] != 0 &&
-            strncmp((const char*)&logical_memory[addr], var_name, 8) == 0) {
-            table_addr = addr;
-            break;
-        }
-    }
-    if (table_addr == 0xFFFF) {
-        for (int i = 0; i < MAX_VARIABLES; ++i) {
-            uint16_t addr = ARRAY_TABLE_BASE + (i * 16);
-            if (logical_memory[addr + 8] == 0) {
-                table_addr = addr;
-                break;
-            }
-        }
-    }
-    if (table_addr == 0xFFFF) throw std::runtime_error("Out of Memory: Too many arrays");
+    int      arr_size_count = (int)elements;      // 上の検査を通ったので int に収まる
+    uint16_t total_bytes    = (uint16_t)need_bytes;
 
-    // 同じ名前を再び DIM した場合、以前の領域を解放する術が無いまま
-    // ヒープを進めてしまうと二重に消費する。Hu-BASIC と同じくエラーにする
-    // （やり直したいときは CLEAR / NEW、または RUN で初期化される）
-    if (logical_memory[table_addr + 8] != 0) {
-        throw std::runtime_error("Duplicate definition: array already dimensioned");
-    }
+    uint16_t table_addr = reserve_array_slot(var_name);
 
     uint16_t start_addr  = array_heap_inner_ptr;
     uint16_t dim1_u16    = (uint16_t)dim1_count;

@@ -1,4 +1,5 @@
 #include "parser.h"
+#include "token_pool.h"
 #include "parser_internal.h"
 #include "hal_display.h"
 #include "hal_battery.h"
@@ -137,7 +138,8 @@ static void report_error(const char* what, int line) {
 // 行番号つきの行を格納する（実行はしない）
 static void store_numbered_line(const TokenList& tokens) {
     int line_num = atoi(tokens.tokens[0].text);
-    TokenList remainder;
+    TokenListLease lease;            // 16KB 超なのでスタックに積まない
+    TokenList& remainder = lease.get();
     int j = 0;
     for (int i = 1; i < tokens.size; i++) remainder.tokens[j++] = tokens.tokens[i];
     remainder.size = j;
@@ -269,38 +271,18 @@ bool parse_and_execute(const TokenList& tokens) {
     return false;
 }
 
-void run_program(int max_steps) {
-    // RUN のたびに変数と配列を初期化する。
-    // これをしないと DIM が実行のたびに配列ヒープを食い潰し、
-    // 2 回目の RUN が Out of Memory になる
-    execute_clear();
-
-    // RUN のたびに乱数の種を撒き直す。これが無いと電源投入後は毎回同じ
-    // 乱数列になり、ゲームの展開が固定される。再現したいプログラムは
-    // 先頭で RANDOMIZE n（または RND(-n)）を書けば上書きできる
-    srand(basic_random_seed_source());
-    last_rnd_val = 0.5f;
-
-    for_stack_ptr = 0;
-    repeat_stack_ptr = 0;
-    call_stack_ptr = 0;
-    while_stack_ptr = 0;
-    cont_valid = false;
-    error_handler_line = 0;
-    in_error_handler = false;
-    err_code = 0;
-    err_line = 0;
-
-    // Pre-scan DATA statements and line labels
-    data_buffer_size = 0;
-    data_ptr = 0;
-    label_table_size = 0;
-
+// RUN の前に、行ラベルと DATA を先に集めておく。
+//
+// GOTO / READ はプログラムのどこからでも前方のラベルや DATA を参照できるので、
+// 実行に入る前に 1 度だけ全行を走査して表を作る。
+static void prescan_labels_and_data() {
+    TokenListLease prescan; // 実行に入る前に返すので、run_loop の枠とは別で足りる
     uint16_t ptr = MEMORY_TEXT_BASE;
     while (true) {
         if (logical_memory[ptr+2] == 0 && logical_memory[ptr+3] == 0 && ptr != MEMORY_TEXT_BASE) break;
         int line_no = prog_line_no(ptr);
-        TokenList tokens = get_detokenized_line(ptr);
+        get_detokenized_line(ptr, prescan.get());
+        const TokenList& tokens = prescan.get();
 
         // 行頭のラベル定義（`100 *LOOP ...`）を表に登録する
         if (tokens.size > 0 && tokens.tokens[0].type == TokenType::LABEL &&
@@ -328,9 +310,39 @@ void run_program(int max_steps) {
         if (next_ptr == 0) break;
         ptr = next_ptr;
     }
-    
+}
+
+void run_program(int max_steps) {
+    // RUN のたびに変数と配列を初期化する。
+    // これをしないと DIM が実行のたびに配列ヒープを食い潰し、
+    // 2 回目の RUN が Out of Memory になる
+    execute_clear();
+
+    // RUN のたびに乱数の種を撒き直す。これが無いと電源投入後は毎回同じ
+    // 乱数列になり、ゲームの展開が固定される。再現したいプログラムは
+    // 先頭で RANDOMIZE n（または RND(-n)）を書けば上書きできる
+    srand(basic_random_seed_source());
+    last_rnd_val = 0.5f;
+
+    for_stack_ptr = 0;
+    repeat_stack_ptr = 0;
+    call_stack_ptr = 0;
+    while_stack_ptr = 0;
+    cont_valid = false;
+    error_handler_line = 0;
+    in_error_handler = false;
+    err_code = 0;
+    err_line = 0;
+
+    // Pre-scan DATA statements and line labels
+    data_buffer_size = 0;
+    data_ptr = 0;
+    label_table_size = 0;
+
+    prescan_labels_and_data();
+
     // Interpreter loop
-    ptr = MEMORY_TEXT_BASE;
+    uint16_t ptr = MEMORY_TEXT_BASE;
     if (logical_memory[ptr+2] == 0 && logical_memory[ptr+3] == 0 && ptr != MEMORY_TEXT_BASE) return;
     run_loop(prog_line_no(ptr), -1, max_steps);
 }
@@ -412,6 +424,7 @@ static void advance_to_next_line(uint16_t line_ptr) {
 // start_pos が 0 以上なら、その行をその位置（文の区切り）から再開する。
 static void run_loop(int start_line, int start_pos, int max_steps) {
     current_line = start_line;
+    TokenListLease lease; // 実行中の行の入れ物。ループを抜けるまで借りたまま
     int steps = 0;
     int resume_pos = start_pos; // 行頭ではなく途中から始める場合の位置（-1 は行頭）
 
@@ -427,7 +440,8 @@ static void run_loop(int start_line, int start_pos, int max_steps) {
             basic_print(tb);
         }
 
-        TokenList tokens = get_detokenized_line(line_ptr);
+        get_detokenized_line(line_ptr, lease.get());
+        const TokenList& tokens = lease.get();
         int pos = 0;
         // 直前の分岐が「行の途中」への復帰（RETURN / NEXT / UNTIL）を要求していたら
         // その位置から再開する。復帰位置は文の区切り（`:`）を指すので 1 つ読み飛ばす

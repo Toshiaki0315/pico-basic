@@ -1,4 +1,5 @@
 #include "parser_internal.h"
+#include "token_pool.h"
 #include <cstdarg>
 #include "hal_display.h"
 #include <cstring>
@@ -103,6 +104,11 @@ const char* token_type_to_string(TokenType type) {
         case TokenType::COMMA: return ",";
         case TokenType::SEMICOLON: return ";";
         case TokenType::WAIT: return "WAIT";
+        case TokenType::LOCATE: return "LOCATE";
+        case TokenType::BRIGHTNESS: return "BRIGHTNESS";
+        case TokenType::KILL: return "KILL";
+        case TokenType::NAME: return "NAME";
+        case TokenType::AS: return "AS";
         default: return "";
     }
 }
@@ -139,11 +145,11 @@ static int tokenize(const TokenList& tokens, uint8_t* buffer, int buffer_size) {
     return ptr;
 }
 
-static TokenList detokenize(const uint8_t* buffer) {
-    TokenList t;
+static void detokenize(const uint8_t* buffer, TokenList& t) {
+    t.size = 0;
     int ptr = 0;
-    while (t.size < MAX_TOKENS_PER_LINE && buffer[ptr] != 0xFF) {
-        if (ptr >= MAX_LINE_CODE_LEN) break;
+    // 範囲の確認は buffer[ptr] を読む前に行う（逆にすると 1 バイト余計に読む）
+    while (t.size < MAX_TOKENS_PER_LINE && ptr < MAX_LINE_CODE_LEN && buffer[ptr] != 0xFF) {
         t.tokens[t.size].type = (TokenType)buffer[ptr++];
         if (token_carries_text(t.tokens[t.size].type)) {
             int stored = buffer[ptr++];
@@ -163,7 +169,6 @@ static TokenList detokenize(const uint8_t* buffer) {
         }
         t.size++;
     }
-    return t;
 }
 
 static void update_program_links() {
@@ -370,6 +375,7 @@ void list_program(int from_line, int to_line) {
         logical_memory[ptr+2] == 0 && logical_memory[ptr+3] == 0) return;
 
     char buffer[1024];
+    TokenListLease lease; // 16KB 超なのでスタックに積まない
     while (ptr < MEMORY_VAR_BASE) {
         if (logical_memory[ptr+2] == 0 && logical_memory[ptr+3] == 0 && ptr != MEMORY_TEXT_BASE) break;
         
@@ -380,7 +386,8 @@ void list_program(int from_line, int to_line) {
             ptr = skip_next;
             continue;
         }
-        TokenList tokens = detokenize(&logical_memory[ptr+4]);
+        TokenList& tokens = lease.get();
+        detokenize(&logical_memory[ptr + 4], tokens);
         
         // snprintf は「切り詰めなければ書いたはずの長さ」を返すので、戻り値を
         // そのまま足していくと bpos がバッファ長を超える。超えた先では
@@ -408,8 +415,8 @@ void list_program(int from_line, int to_line) {
 // ---------------------------------------------------------
 // Added for detokenize use in run_program
 // ---------------------------------------------------------
-TokenList get_detokenized_line(uint16_t line_ptr) {
-    return detokenize(&logical_memory[line_ptr+4]);
+void get_detokenized_line(uint16_t line_ptr, TokenList& out) {
+    detokenize(&logical_memory[line_ptr + 4], out);
 }
 
 // ---------------------------------------------------------
@@ -441,16 +448,22 @@ void renum_program(int newstart, int step) {
     };
 
     // 2) 飛び先 NUMBER を書き換える（行番号自体はまだ変えないので反復は安定）
+    TokenListLease lease; // 同上
     for (int i = 0; i < count; i++) {
         uint16_t lp = find_program_line(old_no[i]);
         if (lp == 0xFFFF) continue;
-        TokenList t = get_detokenized_line(lp);
+        TokenList& t = lease.get();
+        get_detokenized_line(lp, t);
         bool changed = false;
         bool target_mode = false; // GOTO/GOSUB/THEN/ELSE の直後の数値列
         for (int k = 0; k < t.size; k++) {
             TokenType ty = t.tokens[k].type;
+            // RESUME <行> も飛び先を持つ。入れ忘れると RENUM 後に
+            // 古い行番号を指したままになり Undefined line number で止まる。
+            // `RESUME` 単独や `RESUME NEXT` は次が NUMBER ではないので影響しない
             if (ty == TokenType::GOTO || ty == TokenType::GOSUB ||
-                ty == TokenType::THEN || ty == TokenType::ELSE) {
+                ty == TokenType::THEN || ty == TokenType::ELSE ||
+                ty == TokenType::RESUME) {
                 target_mode = true;
                 continue;
             }

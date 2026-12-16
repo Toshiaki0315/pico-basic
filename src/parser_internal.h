@@ -71,8 +71,10 @@ struct ArrayRef {
     uint16_t dim2;       // 1D: 0;              2D: cols
     uint8_t  ndim;       // 1 or 2
     bool active;
-    uint16_t total_size() const {
-        return ndim == 2 ? (uint16_t)(dim1 * dim2) : dim1;
+    // uint16_t で返すと 2 次元で dim1*dim2 が折り返る。DIM 側で大きさは
+    // 制限しているが、ここで切り捨てると容量計算が静かに狂うので広い型で返す
+    uint32_t total_size() const {
+        return ndim == 2 ? (uint32_t)dim1 * dim2 : (uint32_t)dim1;
     }
 };
 
@@ -328,7 +330,9 @@ void execute_beep(const TokenList& tokens, int& pos);
 void execute_sound(const TokenList& tokens, int& pos);
 void execute_music(const TokenList& tokens, int& pos);
 
-TokenList get_detokenized_line(uint16_t line_ptr);
+// 行の中間コードをトークン列に戻す。TokenList は大きいので値で返さず、
+// 呼び出し側が用意した入れ物（多くは静的）に書く
+void get_detokenized_line(uint16_t line_ptr, TokenList& out);
 void clear_program();
 void list_program(int from_line, int to_line); // 既定引数は parser.h 側
 void renum_program(int newstart, int step);

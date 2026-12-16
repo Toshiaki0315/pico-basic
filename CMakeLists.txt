@@ -38,6 +38,16 @@ project(pico_basic C CXX ASM)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# C は 17 に固定する。
+#
+# FetchContent で取り込む SD ドライバは `static f();`（引数を書かない宣言）を
+# 使っており、C17 までは「引数は未指定」の意味なので通る。C23 では `f(void)`
+# と解釈が変わるため、定義と衝突してコンパイルが通らない。
+# arm-none-eabi-gcc 15 は既定が C23 なので、明示しないと手元の環境しだいで
+# 実機ビルドが壊れる（オブジェクトのキャッシュが残っている間は気づけない）。
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
 # 【追加修正2】Pico SDK で C++ の例外処理 (try/catch/throw) を有効にする
 set(PICO_CXX_ENABLE_EXCEPTIONS 1)
 
@@ -79,6 +89,7 @@ if(BUILD_TESTS)
         src/statement_file_io.cpp
         src/statement_sound.cpp
         src/line_input.cpp
+        src/token_pool.cpp
         src/screenshot.cpp
         src/hal_battery.cpp
         src/hal_adc.cpp
@@ -107,6 +118,7 @@ if(BUILD_TESTS)
         tests/test_file_ops.cpp
         tests/test_power.cpp
         tests/test_strutil.cpp
+        tests/test_token_pool.cpp
         tests/test_value.cpp
         tests/test_builtin_functions_ext.cpp
         tests/test_advanced_features.cpp
@@ -176,6 +188,7 @@ else()
         src/statement_file_io.cpp
         src/statement_sound.cpp
         src/line_input.cpp
+        src/token_pool.cpp
         src/screenshot.cpp
     )
 
