@@ -416,16 +416,21 @@ static Value parse_factor(const TokenList& tokens, int& pos) {
             long v = strtol(t.text + 2, nullptr, (t.text[1] == 'H') ? 16 : 2);
             return Value((int)v);
         }
-        bool has_dot = false;
-        for (int i = 0; t.text[i]; i++) if (t.text[i] == '.') { has_dot = true; break; }
+        // 小数点か指数部があれば実数。指数部を見落とすと strtol が 'E' で
+        // 止まり、`1E30` が 1 になってしまう
+        bool is_real = false;
+        for (int i = 0; t.text[i]; i++) {
+            char c = t.text[i];
+            if (c == '.' || c == 'E' || c == 'e') { is_real = true; break; }
+        }
 
-        // 小数点が無ければ整数として読む。
+        // 小数点も指数部も無ければ整数として読む。
         //
         // float を経由して int に落とす書き方だと、2^24 を超えた時点で値が
         // 丸まる（2147483647 は float では 2^31 になる）。範囲の判定も丸めた値で
         // 行うことになり、int に収まらない値を int へ変換してしまう。
         // strtol で直接読み、収まらないものだけ float に落とす
-        if (!has_dot) {
+        if (!is_real) {
             errno = 0;
             char* end = nullptr;
             long v = strtol(t.text, &end, 10);

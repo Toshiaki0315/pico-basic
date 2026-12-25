@@ -116,3 +116,15 @@ TEST_F(RobustnessTest, CorruptStringPointerDoesNotReadOutOfMemory) {
     parse_and_execute(lex("PRINT A$"));
     EXPECT_EQ(mock_hal::get_raw_print_buffer(), "\n") << "壊れたポインタから読み出している";
 }
+
+TEST_F(RobustnessTest, ExponentLiteralsEvaluateAsReals) {
+    // strtol は 'E' で止まるので、指数部を見落とすと 1E30 が 1 になる
+    EXPECT_EQ(eval("1E3"), "1000\n");
+    EXPECT_EQ(eval("1.5E3"), "1500\n");
+    EXPECT_EQ(eval("2E-2"), "0.02\n");
+    EXPECT_NE(eval("1E30"), "1\n") << "指数部を読み落として 1 になっている";
+    // 指数つきでも範囲外は弾く（value_to_int）
+    mock_hal::reset();
+    parse_and_execute(lex("COLOR 1E30"));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("Overflow"), std::string::npos);
+}

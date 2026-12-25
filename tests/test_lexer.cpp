@@ -80,3 +80,46 @@ TEST_F(LexerTest, VariableNameRules) {
     EXPECT_NO_THROW(lex("A12 = 1"));
     EXPECT_NO_THROW(lex("LONGVAR = 1"));
 }
+
+// ---------------------------------------------------------
+// 指数表記のリテラル
+//
+// 取り込む前は `1E30` が数値 `1` と変数 `E30` に割れていた。式としては
+// 並べただけなので構文エラーになるか、`COLOR 1E30` のように後ろが捨てられて
+// 黙って `COLOR 1` になるかのどちらかだった。
+// ---------------------------------------------------------
+TEST(LexerExponentTest, ExponentIsOneNumberToken) {
+    for (const char* src : {"1E30", "1e30", "1.5E-3", "2E+8", "0.5e7"}) {
+        TokenList t = lex(src);
+        ASSERT_GE(t.size, 2) << src;
+        EXPECT_EQ(t.tokens[0].type, TokenType::NUMBER) << src;
+        EXPECT_STREQ(t.tokens[0].text, src) << src;
+        EXPECT_EQ(t.tokens[1].type, TokenType::END_OF_FILE) << src;
+    }
+}
+
+TEST(LexerExponentTest, IncompleteExponentIsLeftAlone) {
+    // 指数部に数字が続かないものは今までどおり数値と識別子に分かれる。
+    // `E` 以降を巻き込むと、別の語を数値に取り込んでしまう
+    TokenList t = lex("1E");
+    ASSERT_GE(t.size, 3);
+    EXPECT_EQ(t.tokens[0].type, TokenType::NUMBER);
+    EXPECT_STREQ(t.tokens[0].text, "1");
+    EXPECT_EQ(t.tokens[1].type, TokenType::IDENTIFIER);
+    EXPECT_STREQ(t.tokens[1].text, "E");
+
+    TokenList t2 = lex("1E+");
+    ASSERT_GE(t2.size, 4);
+    EXPECT_EQ(t2.tokens[0].type, TokenType::NUMBER);
+    EXPECT_STREQ(t2.tokens[0].text, "1");
+    EXPECT_EQ(t2.tokens[1].type, TokenType::IDENTIFIER);
+    EXPECT_EQ(t2.tokens[2].type, TokenType::PLUS);
+}
+
+TEST(LexerExponentTest, HexLiteralsAreUnaffected) {
+    // &H1E の E は指数部ではない（&-リテラルは別経路で読む）
+    TokenList t = lex("&H1E");
+    ASSERT_GE(t.size, 2);
+    EXPECT_EQ(t.tokens[0].type, TokenType::NUMBER);
+    EXPECT_STREQ(t.tokens[0].text, "&H1E");
+}

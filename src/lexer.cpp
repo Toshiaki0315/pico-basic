@@ -240,6 +240,24 @@ static LexStep lex_number(const char* src, int len, int& pos, TokenList& out) {
         }
         pos++;
     }
+
+    // 指数表記（1E30 / 1.5E-3 / 2e+8）。他の BASIC と同じく E も e も受ける。
+    //
+    // 取り込まないと `1E30` が数値 `1` と変数 `E30` に割れる。式としては
+    // 並べただけなので構文エラーになるか、`COLOR 1E30` のように後ろが
+    // 捨てられて黙って別の意味になるかのどちらかだった。
+    //
+    // 指数部に数字が続いていなければ手を出さない。`A = 1 ELSE` のような
+    // 並びで `E` 以降を数値に巻き込まないため、位置は戻して抜ける
+    if (pos < len && (src[pos] == 'E' || src[pos] == 'e')) {
+        int after_e = pos + 1;
+        if (after_e < len && (src[after_e] == '+' || src[after_e] == '-')) after_e++;
+        if (after_e < len && std::isdigit((unsigned char)src[after_e])) {
+            pos = after_e;
+            while (pos < len && std::isdigit((unsigned char)src[pos])) pos++;
+        }
+    }
+
     push_slice(out, TokenType::NUMBER, src, start, pos);
     return LexStep::Consumed;
 }
