@@ -2,6 +2,7 @@
 #include "parser.h"
 #include "lexer.h"
 #include "mock_hal_display.h"
+#include "mock_hal_sdcard.h"
 #include "hal_display.h"
 #include <cstdio>
 #include <fstream>
@@ -528,4 +529,121 @@ TEST_F(FileOpsTest, RepeatedSaveLoadIsStable) {
     }
     EXPECT_NE(prev.find("10 REM NOTE\n"), std::string::npos) << prev;
     EXPECT_NE(prev.find("20 A = 1 : REM TAIL\n"), std::string::npos) << prev;
+}
+
+// ---------------------------------------------------------
+// 書き込みが失敗したときの SAVE / CLOSE
+//
+// SAVE は戻り値をどれも見ずに "Saved" を出していたので、カードを抜かれても
+// 容量が尽きても成功したことになり、プログラムが消えたことに気付けなかった。
+// ホストでは失敗を起こす手立てが無く、この経路だけテストが書けなかったので、
+// tests/mock_hal_sdcard.cpp に失敗の注入を入れてある。
+// ---------------------------------------------------------
+class FileWriteFailureTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        clear_program();
+        mock_hal::reset();
+        mock_sd::reset();
+        std::remove("fail_test.bas");
+    }
+    void TearDown() override {
+        mock_sd::reset(); // 注入した失敗を次のテストへ持ち越さない
+        std::remove("fail_test.bas");
+    }
+    void store_two_lines() {
+        store_line(10, lex("A = 10"));
+        store_line(20, lex("PRINT A"));
+    }
+    std::string save_output() {
+        mock_hal::reset();
+        parse_and_execute(lex("SAVE \"fail_test.bas\""));
+        return mock_hal::get_raw_print_buffer();
+    }
+};
+
+TEST_F(FileWriteFailureTest, SaveSucceedsWhenNothingIsInjected) {
+    // 既定では素通しなので、これまでどおり成功する（モックが常時効いていない確認）
+    store_two_lines();
+    std::string out = save_output();
+    EXPECT_NE(out.find("Saved"), std::string::npos);
+    EXPECT_EQ(out.find("File Error"), std::string::npos);
+    EXPECT_GT(mock_sd::write_calls(), 0) << "モックを経由していない";
+}
+
+TEST_F(FileWriteFailureTest, SaveReportsAFailureOnTheFirstWrite) {
+    store_two_lines();
+    mock_sd::fail_writes_after(0); // 最初の書き込みから失敗
+    std::string out = save_output();
+    EXPECT_EQ(out.find("Saved"), std::string::npos) << "書けていないのに Saved と出た";
+    EXPECT_NE(out.find("SAVE failed"), std::string::npos);
+}
+
+TEST_F(FileWriteFailureTest, SaveReportsAFailureThatStartsPartWayThrough) {
+    // 1 行目は書けて 2 行目で落ちる状況。行ごと・トークンごとの printf を
+    // すべて見ていないと、ここで取りこぼす
+    store_two_lines();
+    mock_sd::fail_writes_after(3);
+    std::string out = save_output();
+    EXPECT_EQ(out.find("Saved"), std::string::npos) << "途中からの失敗を見落としている";
+    EXPECT_NE(out.find("SAVE failed"), std::string::npos);
+}
+
+TEST_F(FileWriteFailureTest, SaveReportsAFailureThatOnlyHappensOnClose) {
+    // FatFS では f_close がカードへの確定なので、書き込みが全部成功して見えても
+    // 最後に落ちることがある。閉じる戻り値を見ていないと素通りする
+    store_two_lines();
+    mock_sd::fail_close(true);
+    std::string out = save_output();
+    EXPECT_EQ(out.find("Saved"), std::string::npos) << "閉じる失敗を見落としている";
+    EXPECT_NE(out.find("SAVE failed"), std::string::npos);
+    EXPECT_GT(mock_sd::close_calls(), 0);
+}
+
+TEST_F(FileWriteFailureTest, SaveLeavesTheProgramInMemoryIntact) {
+    // 保存に失敗しても、メモリ上のプログラムは無事であること
+    store_two_lines();
+    mock_sd::fail_writes_after(0);
+    save_output();
+    mock_hal::reset();
+    parse_and_execute(lex("RUN"));
+    EXPECT_EQ(mock_hal::get_raw_print_buffer(), "10\n");
+}
+
+TEST_F(FileWriteFailureTest, PrintToFileReportsAWriteFailure) {
+    parse_and_execute(lex("OPEN \"fail_test.bas\" FOR OUTPUT AS #1"));
+    mock_sd::fail_writes_after(0);
+    mock_hal::reset();
+    parse_and_execute(lex("PRINT #1, \"X\""));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("write failed"), std::string::npos);
+    mock_sd::reset();
+    parse_and_execute(lex("CLOSE #1"));
+}
+
+TEST_F(FileWriteFailureTest, CloseReportsAFailureAndStillFreesTheSlot) {
+    parse_and_execute(lex("OPEN \"fail_test.bas\" FOR OUTPUT AS #1"));
+    parse_and_execute(lex("PRINT #1, \"X\""));
+    mock_sd::fail_close(true);
+    mock_hal::reset();
+    parse_and_execute(lex("CLOSE #1"));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("CLOSE failed"), std::string::npos);
+
+    // 枠を握ったままだと開き直せない。失敗しても解放していることを確かめる
+    mock_sd::reset();
+    mock_hal::reset();
+    parse_and_execute(lex("OPEN \"fail_test.bas\" FOR OUTPUT AS #1"));
+    EXPECT_EQ(mock_hal::get_raw_print_buffer().find("already open"), std::string::npos)
+        << "閉じる失敗のあと枠が解放されていない";
+    parse_and_execute(lex("CLOSE #1"));
+}
+
+TEST_F(FileWriteFailureTest, ImplicitCloseWarnsWithoutThrowing) {
+    // NEW / RUN / END / POWEROFF の後始末は例外を投げない（電源断の処理を壊すため）。
+    // 代わりに知らせることを確かめる
+    parse_and_execute(lex("OPEN \"fail_test.bas\" FOR OUTPUT AS #1"));
+    parse_and_execute(lex("PRINT #1, \"X\""));
+    mock_sd::fail_close(true);
+    mock_hal::reset();
+    EXPECT_NO_THROW(parse_and_execute(lex("NEW")));
+    EXPECT_NE(mock_hal::get_raw_print_buffer().find("may be incomplete"), std::string::npos);
 }

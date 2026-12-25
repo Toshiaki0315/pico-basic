@@ -128,6 +128,8 @@ if(BUILD_TESTS)
         # lex() の定義。実機のビルドには入れない（tests/test_lex_support.cpp の説明）
         tests/test_lex_support.cpp
         tests/mock_hal_display.cpp
+        # hal_sdcard のホスト側。書き込みの失敗を注入できる（説明は同ファイル）
+        tests/mock_hal_sdcard.cpp
         src/hal_gpio.cpp
         src/hal_sound.cpp
     )
