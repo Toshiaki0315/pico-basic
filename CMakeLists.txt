@@ -125,6 +125,8 @@ if(BUILD_TESTS)
         tests/test_sound_logic.cpp
         tests/test_touch_play.cpp
         tests/test_2d_array_longvar_string.cpp
+        # lex() の定義。実機のビルドには入れない（tests/test_lex_support.cpp の説明）
+        tests/test_lex_support.cpp
         tests/mock_hal_display.cpp
         src/hal_gpio.cpp
         src/hal_sound.cpp

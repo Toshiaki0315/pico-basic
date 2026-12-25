@@ -110,6 +110,23 @@ PICO_WARN="$(project_warnings "$PICO_LOG")"
 [ -z "$PICO_WARN" ] || FAILURES="$FAILURES pico-warnings"
 [ -f "$PICO_BUILD_DIR/pico_basic.uf2" ] || FAILURES="$FAILURES pico-uf2"
 
+# ---- 3.5 実行経路が lex() を呼んでいないか ----
+#
+# lex() は TokenList（16KB 超）を値で返すので、戻り値最適化で呼び出し側の
+# フレームに 16,896 バイト積まれる。実機のスタックは 2KB しか無く、1 箇所でも
+# あれば token_pool を入れた意味が消える。定義を tests/ に置いてあるので
+# 実機ビルドもリンクエラーになるが、それだけでは理由が分からないため、
+# ここで名指しして止める。
+LEX_CALLS="$(grep -nE '(^|[^_[:alnum:]])lex[[:space:]]*\(' "$REPO_ROOT"/src/*.cpp "$REPO_ROOT"/src/*.h \
+             | grep -v 'lex_into' \
+             | grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|\*|/\*)' \
+             | grep -v 'TokenList lex(const char\* source);' || true)"
+if [ -n "$LEX_CALLS" ]; then
+    warn "src/ から lex() を呼んでいる（lex_into() を使うこと。lexer.h の説明を参照）:"
+    printf '%s\n' "$LEX_CALLS" >&2
+    FAILURES="$FAILURES src-calls-lex"
+fi
+
 # ---- 4. 公開ヘッダのドキュメント ----
 say "[4/4] ドキュメント"
 DOC_WARN=""

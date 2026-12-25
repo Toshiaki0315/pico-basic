@@ -370,8 +370,5 @@ void lex_into(const char* source, TokenList& out) {
     }
 }
 
-TokenList lex(const char* source) {
-    TokenList out;
-    lex_into(source, out);
-    return out;
-}
+// lex() の定義はここには置かない。tests/test_lex_support.cpp にある。
+// 理由は lexer.h の宣言のコメントを参照（src/ から呼べないようにしてある）
