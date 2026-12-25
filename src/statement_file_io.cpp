@@ -43,8 +43,17 @@ static int parse_file_number(const TokenList& tokens, int& pos) {
 }
 
 void basic_files_close_all() {
+    // NEW / RUN / END / POWEROFF から呼ばれる後始末。ここで例外を投げると
+    // 電源断の途中や実行終了の処理を壊すので、失敗は知らせるだけにする。
+    // 明示的な CLOSE（execute_close）はエラーにする
     for (int i = 1; i <= MAX_BASIC_FILES; i++) {
-        if (basic_files[i].mode != 0 && basic_files[i].fp) hal_file_close(basic_files[i].fp);
+        if (basic_files[i].mode != 0 && basic_files[i].fp) {
+            if (hal_file_close(basic_files[i].fp) != 0) {
+                char msg[64];
+                snprintf(msg, sizeof(msg), "File Error: file #%d may be incomplete\n", i);
+                basic_print(msg);
+            }
+        }
         basic_files[i].mode = 0;
         basic_files[i].fp = nullptr;
         basic_files[i].line_valid = false;
@@ -92,16 +101,22 @@ void execute_close(const TokenList& tokens, int& pos) {
         basic_files_close_all();
         return;
     }
+    bool close_failed = false;
     while (true) {
         int n = parse_file_number(tokens, pos);
         BasicFile& f = file_slot(n);
-        if (f.mode != 0 && f.fp) hal_file_close(f.fp);
+        // 書いた内容がカードに確定するのは閉じるとき。失敗を捨てると
+        // 書けていないのに閉じられたことになる。
+        // 枠は必ず空けてから投げる（握ったままだと開き直せない）
+        if (f.mode != 0 && f.fp && hal_file_close(f.fp) != 0) close_failed = true;
         f.mode = 0;
         f.fp = nullptr;
         f.line_valid = false;
         if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) { pos++; continue; }
         break;
     }
+    if (close_failed)
+        throw std::runtime_error("File Error: CLOSE failed, the file on the card is incomplete");
 }
 
 // PRINT #n, 式 [{,|;} 式 ...] — 値を "," 区切りで 1 行に書く
@@ -285,11 +300,15 @@ void execute_save(const TokenList& tokens, int& pos) {
     
     uint16_t ptr = MEMORY_TEXT_BASE;
     TokenListLease lease; // 16KB 超なのでスタックに積まない
+    // 書き込みの失敗を黙って捨てると、カードを抜かれても容量が尽きても
+    // 「Saved」と出てしまい、プログラムが消えたことに気付けない。
+    // 1 回でも落ちたらこの旗を立て、最後にまとめてエラーにする
+    bool write_failed = false;
     while (true) {
         if (logical_memory[ptr+2] == 0 && logical_memory[ptr+3] == 0 && ptr != MEMORY_TEXT_BASE) break;
 
         uint16_t line_num = prog_line_no(ptr);
-        hal_file_printf(fp, "%d", line_num);
+        if (hal_file_printf(fp, "%d", line_num) < 0) write_failed = true;
 
         get_detokenized_line(ptr, lease.get()); // from program_manager.cpp
         const TokenList& t = lease.get();
@@ -303,15 +322,19 @@ void execute_save(const TokenList& tokens, int& pos) {
             // 伸びていく
             char rendered[MAX_TOKEN_LEN + 8];
             token_to_source(rendered, sizeof(rendered), t.tokens[i]);
-            hal_file_printf(fp, " %s", rendered);
+            if (hal_file_printf(fp, " %s", rendered) < 0) write_failed = true;
         }
-        hal_file_printf(fp, "\n");
-        
+        if (hal_file_printf(fp, "\n") < 0) write_failed = true;
+
         uint16_t next_ptr = prog_next_ptr(ptr);
         if (next_ptr == 0) break;
         ptr = next_ptr;
     }
-    hal_file_close(fp);
+    // FatFS が実際にカードへ書き出すのは閉じるときなので、ここも見る
+    if (hal_file_close(fp) != 0) write_failed = true;
+
+    if (write_failed)
+        throw std::runtime_error("File Error: SAVE failed, the file on the card is incomplete");
     basic_print("Saved\n");
 }
 

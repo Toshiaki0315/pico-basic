@@ -82,8 +82,8 @@ bool screenshot_save(const char* path) {
             return false;
         }
     }
-    hal_file_close(fp);
-    return true;
+    // 閉じるときに初めてカードへ確定するので、ここも失敗しうる
+    return hal_file_close(fp) == 0;
 }
 
 bool screenshot_save_next(char* out_name, int out_size) {

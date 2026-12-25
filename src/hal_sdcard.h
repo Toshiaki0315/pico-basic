@@ -24,9 +24,15 @@ void* hal_file_open(const char* path, const char* mode);
 
 /**
  * @brief ファイルを閉じてハンドルを返却する。
+ *
+ * FatFS では書いた内容がカードに確定するのはここなので、閉じる操作そのものが
+ * 失敗しうる。書き込み目的で開いたファイルでは、戻り値を必ず確かめること
+ * （見ないと、書けていないのに成功したことになる）。
+ *
  * @param file hal_file_open が返したハンドル。nullptr を渡してもよい
+ * @return 0 なら成功、-1 なら確定に失敗（内容は保証できない）
  */
-void hal_file_close(void* file);
+int hal_file_close(void* file);
 
 /**
  * @brief ファイルから読む。

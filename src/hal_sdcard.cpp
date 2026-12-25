@@ -149,15 +149,18 @@ void* hal_file_open(const char* path, const char* mode) {
     return &file_pool[slot];
 }
 
-void hal_file_close(void* file) {
-    if (!file) return;
+int hal_file_close(void* file) {
+    if (!file) return 0;
     FIL* fp = (FIL*)file;
     // 書き込み内容は f_close で初めてカードに確定するため、ここの失敗は見逃せない
-    invalidate_mount_on_disk_error(f_close(fp));
+    FRESULT fr = f_close(fp);
+    invalidate_mount_on_disk_error(fr);
 
+    // 失敗してもハンドルは返す。握ったままだと 4 本しかない枠が尽きる
     for (int i = 0; i < MAX_OPEN_FILES; i++) {
         if (&file_pool[i] == fp) { file_in_use[i] = false; break; }
     }
+    return (fr == FR_OK) ? 0 : -1;
 }
 
 size_t hal_file_read(void* buffer, size_t size, size_t count, void* file) {
@@ -197,8 +200,17 @@ int hal_file_printf(void* file, const char* format, ...) {
     int len = vsnprintf(buf, sizeof(buf), format, args);
     va_end(args);
 
-    if (len < 0) return -1;
-    return f_puts(buf, (FIL*)file);
+    // 入り切らなかったものを黙って切り詰めると、保存したファイルが
+    // 途中で切れたまま成功したことになる
+    if (len < 0 || (size_t)len >= sizeof(buf)) return -1;
+
+    int written = f_puts(buf, (FIL*)file);
+    if (written < 0) {
+        // 読み書きと同じく、カード側の問題なら張り直す
+        invalidate_mount();
+        return -1;
+    }
+    return written;
 }
 
 void* hal_dir_open(const char* path) {
@@ -294,8 +306,10 @@ void* hal_file_open(const char* path, const char* mode) {
     return fopen(resolved, mode);
 }
 
-void hal_file_close(void* file) {
-    if (file) fclose((FILE*)file);
+int hal_file_close(void* file) {
+    if (!file) return 0;
+    // ホストでも fclose は書き出しの失敗を返す（ディスクが一杯など）
+    return (fclose((FILE*)file) == 0) ? 0 : -1;
 }
 
 size_t hal_file_read(void* buffer, size_t size, size_t count, void* file) {
@@ -343,9 +357,13 @@ const char* hal_dir_read(void* dir) {
         if (entry->d_name[0] == '.') continue; // "." ".." と隠しファイル
         if (entry->d_type == DT_DIR) continue;
         if (entry->d_type == DT_UNKNOWN) {
-            // d_type が使えないファイルシステム向けの保険
+            // d_type が使えないファイルシステム向けの保険。
+            // 名前はカレントではなく「開いたディレクトリ」からの相対なので、
+            // stat ではなく fstatat でそのディレクトリを基準に見る
             struct stat st;
-            if (stat(entry->d_name, &st) == 0 && S_ISDIR(st.st_mode)) continue;
+            int dfd = dirfd((DIR*)dir);
+            if (dfd >= 0 && fstatat(dfd, entry->d_name, &st, 0) == 0
+                && S_ISDIR(st.st_mode)) continue;
         }
         return entry->d_name;
     }
