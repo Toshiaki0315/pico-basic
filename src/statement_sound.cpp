@@ -23,11 +23,11 @@ void execute_sound(const TokenList& tokens, int& pos) {
     require_token(tokens, pos, TokenType::COMMA, "Expected ',' in SOUND"); pos++;
     Value data_val = parse_relation(tokens, pos);
 
-    int reg = static_cast<int>(reg_val.num_val);
+    int reg = value_to_int(reg_val, "SOUND register");
     if (reg < 0 || reg >= HAL_SOUND_PSG_REGS)
         throw std::runtime_error("Illegal function call: SOUND register 0-15");
 
-    hal_sound_psg_write(reg, static_cast<int>(data_val.num_val));
+    hal_sound_psg_write(reg, value_to_int(data_val, "SOUND value"));
 }
 
 // ---------------------------------------------------------

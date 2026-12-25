@@ -479,14 +479,32 @@ static Value parse_power_expr(const TokenList& tokens, int& pos) {
     return val;
 }
 
-// 数値（INT/NUM）を int に切り詰める。ビット演算の被演算子に使う
+// 数値を int に直す。範囲外は弾く（宣言のコメントに理由）
+int value_to_int(const Value& v, const char* what) {
+    if (v.type == Value::Type::INT) return v.int_val;
+    if (!v.is_numeric()) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "Type Mismatch: %s needs a number", what);
+        throw std::runtime_error(msg);
+    }
+    // 比較は float のまま行う。先に int へ直すと、その変換自体が未定義になる。
+    // 2^31 はちょうど float で表せるので、上端は「未満」で見る
+    if (!(v.num_val >= -2147483648.0f && v.num_val < 2147483648.0f)) {
+        char msg[80];
+        snprintf(msg, sizeof(msg), "Overflow: %s is out of range", what);
+        throw std::runtime_error(msg);
+    }
+    return (int)v.num_val;
+}
+
+// ビット演算・整数除算の被演算子を int にする
 static int to_int_operand(const Value& v, const char* op) {
     if (v.type == Value::Type::STR) {
         char msg[64];
         snprintf(msg, sizeof(msg), "Type Mismatch: %s on string", op);
         throw std::runtime_error(msg);
     }
-    return (v.type == Value::Type::INT) ? v.int_val : (int)v.num_val;
+    return value_to_int(v, op);
 }
 
 // ---------------------------------------------------------

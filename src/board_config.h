@@ -78,3 +78,54 @@ constexpr float BOARD_ADC_MAX  = 4095.0f; // 12bit
 // 配線の都合で SPI が使えず SDIO 固定。理由と結線は src/hw_config.c を参照。
 // ビルド時の切り替えに使う想定なのでこれはマクロのまま
 #define BOARD_SD_USES_SDIO 1
+// SDIO の 6 本。実体の設定は hw_config.c にあり（ライブラリへ渡す構造体のため）、
+// ここは「この範囲は基板が使っている」と言うためだけに置いてある。
+// CLK=19 / CMD=20 / D0=21 / D1=22 / D2=23 / D3=24 と連続している
+constexpr int BOARD_SD_GPIO_FIRST = 19;
+constexpr int BOARD_SD_GPIO_LAST  = 24;
+
+// ---------------------------------------------------------
+// BASIC の GPIO 文が触ってよいピン
+//
+// RP2350A（QFN-60）の GPIO は 0-29。SDK の引数検査は既定で無効なので、
+// 範囲外を渡すと gpio_set_function が io[] の配列外へレジスタを書き、
+// gpio_put の `1 << pin` も 32bit シフトとして未定義になる（実測では
+// `GPIO 99` が GPIO 3 を動かした）。渡す前にここで止める。
+//
+// この基板は 30 本のうちほとんどを周辺機器へ配ってある（上の表）。そこを
+// BASIC から入出力に設定し直しても、動いている画面やカードを壊すだけで
+// 得るものが無い。とりわけ BAT_EN(26) を Low にすると、電池駆動では
+// その場で電源が落ちる。
+//
+// 自由に使えるのは 0 / 1 と 28 / 29、それに基板上は配線されているが
+// 本実装が読んでいない割り込み線（5 / 8 / 9 / 18）。
+// ---------------------------------------------------------
+constexpr int BOARD_GPIO_MAX = 29;
+
+/**
+ * @brief このピンを基板の何が使っているか
+ * @param pin GPIO 番号（範囲の確認は呼び出し側で済ませておくこと）
+ * @return 使用中ならその名前、BASIC が自由に使ってよいなら nullptr
+ */
+inline const char* board_gpio_user_of(int pin) {
+    if (pin >= BOARD_SD_GPIO_FIRST && pin <= BOARD_SD_GPIO_LAST) return "microSD";
+    switch (pin) {
+        case BOARD_I2S_BCK:
+        case BOARD_I2S_LRCK:
+        case BOARD_I2S_DIN:      return "the sound output";
+        case BOARD_I2C_SDA:
+        case BOARD_I2C_SCL:      return "I2C (touch, IMU and clock)";
+        case BOARD_LCD_SCK:
+        case BOARD_LCD_MOSI:
+        case BOARD_LCD_MISO:
+        case BOARD_LCD_CS:
+        case BOARD_LCD_DC:
+        case BOARD_LCD_RST:
+        case BOARD_LCD_BL:       return "the display";
+        case BOARD_TP_RST:       return "the touch panel";
+        case BOARD_KEY_GPIO:     return "the power key";
+        case BOARD_BAT_ADC_GPIO: return "battery sensing";
+        case BOARD_BAT_EN_GPIO:  return "BAT_EN, and driving it low powers the board off";
+        default:                 return nullptr;
+    }
+}

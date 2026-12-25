@@ -226,6 +226,27 @@ const char* token_type_to_string(TokenType type);
 int token_to_source(char* out, size_t out_size, const Token& t);
 void require_token(const TokenList& tokens, int& pos, TokenType expected, const char* err_msg);
 
+/**
+ * @brief Value を int へ直す。int に入らない値は未定義動作になるので先に弾く
+ *
+ * float から int への変換は、値が int の範囲を超えていると結果が未定義になる
+ * （`DIM` では実際にプログラム本文が壊れた）。素の static_cast を書く代わりに
+ * これを通せば、範囲外は必ず例外になる。
+ *
+ * @param v    変換する値
+ * @param what エラー文に出す「何の値か」（例 "GPIO pin"）
+ * @return int に直した値
+ * @throws std::runtime_error 数値でないとき、または int に入らないとき
+ */
+int value_to_int(const Value& v, const char* what);
+
+/**
+ * @brief GPIO 番号が BASIC から触ってよいものか確かめる
+ * @param pin GPIO 番号
+ * @throws std::runtime_error 範囲外のとき、または基板が使っているピンのとき
+ */
+void check_gpio_pin_is_free(int pin);
+
 // Memory / Program Managers
 bool get_variable(const char* name, Value& out_val);
 void set_variable(const char* name, const Value& val);

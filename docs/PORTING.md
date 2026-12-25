@@ -63,6 +63,11 @@ SDIO 固定の理由（この基板では SPI の配線が成立しない）は 
   はみ出しても黙って動いてしまう（空き RAM を食う）。`TokenList` は `src/token_pool.h` の
   `TokenListLease` で借りる。はみ出した領域は Core 1 のスタック（SCRATCH_X）と重なるため、
   Core 1 を使い始めた時点で壊れる。
+* **BASIC から GPIO を触らせる範囲を決めること。** SDK の引数検査は既定で無効なので、
+  範囲外のピン番号は `io[]` の配列外へレジスタを書き、`gpio_put` の `1 << pin` も
+  32bit シフトとして未定義になる（実測では `GPIO 99` が GPIO 3 を動かした）。
+  基板が周辺機器に使っているピンも、BASIC から設定し直されると動いているものが壊れる。
+  許可するピンの表は `src/board_config.h` の `board_gpio_user_of()` に置いてある。
 * **C の規格を明示すること。** `arm-none-eabi-gcc` 15 は既定が C23 で、`f()` が `f(void)` の意味に
   変わる。FetchContent で取り込む SD ドライバは C17 想定なので、`CMAKE_C_STANDARD 17` を
   外すとビルドが通らない（オブジェクトのキャッシュが残っている間は気づけない）。

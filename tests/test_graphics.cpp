@@ -267,3 +267,68 @@ TEST_F(WindowTest, RejectsEmptyUserRange) {
     EXPECT_NE(mock_hal::get_raw_print_buffer().find("WINDOW user range is empty"),
               std::string::npos);
 }
+
+// ---------------------------------------------------------
+// 引数の範囲の検査
+//
+// float から int への変換は、値が int に入らないと結果が未定義になる。
+// DIM では実際にプログラム本文が壊れたので、他の文も value_to_int() を
+// 通すようにした。ここはその入口が塞がっていることの確認。
+//
+// LOCATE は HAL が範囲外を黙って捨てていたため、`LOCATE 99, 99` が
+// 無言で効かず、以降の PRINT がずれる理由が分からなかった。
+// COLOR が範囲外をエラーにしているのに合わせてある。
+// ---------------------------------------------------------
+namespace {
+std::string error_of(const char* src) {
+    mock_hal::reset();
+    parse_and_execute(lex(src));
+    return mock_hal::get_raw_print_buffer();
+}
+}
+
+TEST_F(GraphicsTest, LocateOutOfRangeIsRejected) {
+    // 画面は 40x30
+    EXPECT_NE(error_of("LOCATE 40, 0").find("LOCATE needs"), std::string::npos);
+    EXPECT_NE(error_of("LOCATE 0, 30").find("LOCATE needs"), std::string::npos);
+    EXPECT_NE(error_of("LOCATE -1, 0").find("LOCATE needs"), std::string::npos);
+    EXPECT_NE(error_of("LOCATE 999, 999").find("LOCATE needs"), std::string::npos);
+}
+
+TEST_F(GraphicsTest, LocateInRangeStillWorks) {
+    EXPECT_EQ(error_of("LOCATE 0, 0"), "");
+    EXPECT_EQ(error_of("LOCATE 39, 29"), "");
+    EXPECT_EQ(error_of("LOCATE 14, 1"), ""); // samples/ が使っている位置
+}
+
+// 字句解析は指数表記（1E30）に対応していないので、掛け算で大きな値を作る。
+// 1000000 * 1000000 = 1e12 で、int の上限 2147483647 を優に超える
+#define HUGE_EXPR "1000000 * 1000000"
+
+TEST_F(GraphicsTest, HugeArgumentsAreRejectedInsteadOfBeingUndefined) {
+    // どれも以前は (int)1e12 という未定義動作だった
+    EXPECT_NE(error_of("COLOR " HUGE_EXPR).find("Overflow"),      std::string::npos);
+    EXPECT_NE(error_of("LOCATE " HUGE_EXPR ", 0").find("Overflow"), std::string::npos);
+    EXPECT_NE(error_of("BRIGHTNESS " HUGE_EXPR).find("Overflow"), std::string::npos);
+    EXPECT_NE(error_of("WAIT " HUGE_EXPR).find("Overflow"),       std::string::npos);
+    EXPECT_NE(error_of("CONSOLE " HUGE_EXPR).find("Overflow"),    std::string::npos);
+    EXPECT_NE(error_of("WIDTH " HUGE_EXPR).find("Overflow"),      std::string::npos);
+    EXPECT_NE(error_of("SOUND " HUGE_EXPR ", 0").find("Overflow"), std::string::npos);
+}
+
+TEST_F(GraphicsTest, HugeOperandsInIntegerOperatorsAreRejected) {
+    // AND / OR / NOT / MOD / \ は int に落としてから計算する
+    EXPECT_NE(error_of("PRINT (" HUGE_EXPR ") AND 1").find("Overflow"), std::string::npos);
+    EXPECT_NE(error_of("PRINT (" HUGE_EXPR ") MOD 2").find("Overflow"), std::string::npos);
+    EXPECT_NE(error_of("PRINT NOT (" HUGE_EXPR ")").find("Overflow"),   std::string::npos);
+    // 入る値はこれまでどおり
+    EXPECT_EQ(error_of("A = 12 AND 10"), "");
+}
+
+TEST_F(GraphicsTest, PutAtRejectsCorruptedImageSize) {
+    // 寸法は配列の先頭 2 要素なので BASIC から書き換えられる
+    parse_and_execute(lex("DIM A(100)"));
+    parse_and_execute(lex("A(0) = " HUGE_EXPR));
+    parse_and_execute(lex("A(1) = 4"));
+    EXPECT_NE(error_of("PUT@ (0,0), A").find("Overflow"), std::string::npos);
+}

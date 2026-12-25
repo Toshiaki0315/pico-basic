@@ -3,6 +3,7 @@
 #include "hal_display.h"
 #include "hal_gpio.h"
 #include "hal_battery.h"
+#include "board_config.h" // GPIO 文が触ってよいピンの表
 #include <stdexcept>
 #include <cstring>
 #include <cstdlib>
@@ -102,7 +103,7 @@ static uint16_t parse_optional_color(const TokenList& tokens, int& pos) {
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
         Value vc = parse_relation(tokens, pos);
-        int idx = static_cast<int>(vc.num_val);
+        int idx = value_to_int(vc, "COLOR index");
         if (idx >= 0 && idx <= 15) color = PALETTE[idx];
     }
     return color;
@@ -116,7 +117,7 @@ static uint16_t parse_optional_color(const TokenList& tokens, int& pos) {
 void execute_wait(const TokenList& tokens, int& pos) {
     pos++;
     Value val = parse_relation(tokens, pos);
-    int remain = static_cast<int>(val.num_val);
+    int remain = value_to_int(val, "WAIT");
 
     while (remain > 0) {
         int slice = (remain < WAIT_SLICE_MS) ? remain : WAIT_SLICE_MS;
@@ -141,12 +142,12 @@ void execute_console(const TokenList& tokens, int& pos) {
         return;
     }
 
-    int top = static_cast<int>(parse_relation(tokens, pos).num_val);
+    int top = value_to_int(parse_relation(tokens, pos), "CONSOLE start row");
 
     int rows = hal_display_text_rows() - top; // 省略時は下端まで
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        rows = static_cast<int>(parse_relation(tokens, pos).num_val);
+        rows = value_to_int(parse_relation(tokens, pos), "CONSOLE row count");
     }
 
     if (top < 0 || rows <= 0 || top >= hal_display_text_rows())
@@ -172,13 +173,13 @@ void execute_width(const TokenList& tokens, int& pos) {
         return; // 引数なしは現状維持
     }
 
-    int cols = static_cast<int>(parse_relation(tokens, pos).num_val);
+    int cols = value_to_int(parse_relation(tokens, pos), "WIDTH columns");
     if (cols != hal_display_text_cols())
         throw std::runtime_error("Illegal function call: WIDTH only supports 40 columns");
 
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        int rows = static_cast<int>(parse_relation(tokens, pos).num_val);
+        int rows = value_to_int(parse_relation(tokens, pos), "WIDTH rows");
         if (rows != hal_display_text_rows())
             throw std::runtime_error("Illegal function call: WIDTH only supports 30 rows");
     }
@@ -190,7 +191,22 @@ void execute_locate(const TokenList& tokens, int& pos) {
     require_token(tokens, pos, TokenType::COMMA, "Expected ','");
     pos++;
     Value vy = parse_relation(tokens, pos);
-    hal_display_locate(static_cast<int>(vx.num_val), static_cast<int>(vy.num_val));
+
+    int x = value_to_int(vx, "LOCATE column");
+    int y = value_to_int(vy, "LOCATE row");
+
+    // HAL は範囲外を黙って捨てるので、そのままでは `LOCATE 99, 99` が
+    // 何も言わずに無視され、以降の PRINT が思った場所に出ない理由が分からない。
+    // COLOR が範囲外をエラーにしているのと揃える
+    if (x < 0 || x >= hal_display_text_cols() ||
+        y < 0 || y >= hal_display_text_rows()) {
+        char msg[80];
+        snprintf(msg, sizeof(msg),
+                 "Illegal function call: LOCATE needs 0-%d, 0-%d",
+                 hal_display_text_cols() - 1, hal_display_text_rows() - 1);
+        throw std::runtime_error(msg);
+    }
+    hal_display_locate(x, y);
 }
 
 void execute_color(const TokenList& tokens, int& pos) {
@@ -198,7 +214,7 @@ void execute_color(const TokenList& tokens, int& pos) {
     Value val = parse_relation(tokens, pos);
     if (!val.is_numeric() && val.type != Value::Type::INT) 
         throw std::runtime_error("Type Mismatch: COLOR expects number");
-    int idx = static_cast<int>(val.num_val);
+    int idx = value_to_int(val, "COLOR index");
     if (idx < 0 || idx > 15) throw std::runtime_error("Invalid color index (0-15)");
     current_color_565 = PALETTE[idx];
 }
@@ -334,12 +350,12 @@ void execute_poly(const TokenList& tokens, int& pos) {
     int vertices = 3;
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        vertices = static_cast<int>(parse_relation(tokens, pos).num_val);
+        vertices = value_to_int(parse_relation(tokens, pos), "POLY vertices");
     }
     int skip = 1;
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        skip = static_cast<int>(parse_relation(tokens, pos).num_val);
+        skip = value_to_int(parse_relation(tokens, pos), "POLY skip");
     }
     float start_angle = -90.0f;
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
@@ -386,28 +402,52 @@ void execute_poly(const TokenList& tokens, int& pos) {
     hal_display_sync_rect(cx - r, cy - r, 2 * r + 1, 2 * r + 1);
 }
 
+void check_gpio_pin_is_free(int pin) {
+    char msg[96];
+    if (pin < 0 || pin > BOARD_GPIO_MAX) {
+        snprintf(msg, sizeof(msg),
+                 "Illegal function call: GPIO pin must be 0 to %d", BOARD_GPIO_MAX);
+        throw std::runtime_error(msg);
+    }
+    const char* used_by = board_gpio_user_of(pin);
+    if (used_by) {
+        snprintf(msg, sizeof(msg),
+                 "Illegal function call: GPIO %d is used by %s", pin, used_by);
+        throw std::runtime_error(msg);
+    }
+}
+
 void execute_gpio(const TokenList& tokens, int& pos) {
-    pos++; 
+    pos++;
     Value vpin = parse_relation(tokens, pos);
     require_token(tokens, pos, TokenType::COMMA, "Expected ','");
     pos++;
     Value vmode = parse_relation(tokens, pos);
     
-    int pin = static_cast<int>(vpin.num_val);
-    int mode = static_cast<int>(vmode.num_val); 
+    int pin = value_to_int(vpin, "GPIO pin");
+    int mode = value_to_int(vmode, "GPIO mode");
     int value = 0;
     int pull = 0;
 
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
         Value vval = parse_relation(tokens, pos);
-        value = static_cast<int>(vval.num_val);
+        value = value_to_int(vval, "GPIO value");
     }
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
         Value vpull = parse_relation(tokens, pos);
-        pull = static_cast<int>(vpull.num_val);
+        pull = value_to_int(vpull, "GPIO pull");
     }
+
+    // 読み出し側の PIN() / ADIN() は前から番号を検査していたが、設定して
+    // 駆動するこちらには検査が無く、SDK へ素通ししていた。何が起きるかは
+    // board_config.h の説明を参照
+    check_gpio_pin_is_free(pin);
+    if (mode != 0 && mode != 1)
+        throw std::runtime_error("Illegal function call: GPIO mode must be 0 (input) or 1 (output)");
+    if (pull < 0 || pull > 2)
+        throw std::runtime_error("Illegal function call: GPIO pull must be 0 (none), 1 (up) or 2 (down)");
 
     hal_gpio_init(pin, mode, pull);
     if (mode == 1) { 
@@ -418,7 +458,7 @@ void execute_gpio(const TokenList& tokens, int& pos) {
 void execute_brightness(const TokenList& tokens, int& pos) {
     pos++; 
     Value level = parse_relation(tokens, pos);
-    hal_display_set_brightness(static_cast<int>(level.num_val));
+    hal_display_set_brightness(value_to_int(level, "BRIGHTNESS"));
 }
 
 // PAINT が積む点の上限。実行中に確保しないので固定長
@@ -483,7 +523,7 @@ void execute_paint(const TokenList& tokens, int& pos) {
     require_token(tokens, pos, TokenType::COMMA, "Expected ','"); pos++;
 
     Value vc = parse_relation(tokens, pos);
-    int color_idx = static_cast<int>(vc.num_val);
+    int color_idx = value_to_int(vc, "PAINT fill color");
     if (color_idx < 0 || color_idx > 15) throw std::runtime_error("Invalid color index");
     uint16_t fill_color = PALETTE[color_idx];
 
@@ -492,7 +532,7 @@ void execute_paint(const TokenList& tokens, int& pos) {
     bool stop_at_border = false;
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        int b_idx = static_cast<int>(parse_relation(tokens, pos).num_val);
+        int b_idx = value_to_int(parse_relation(tokens, pos), "PAINT border color");
         if (b_idx >= 0 && b_idx <= 15) {
             border_color = PALETTE[b_idx];
             stop_at_border = true;
@@ -645,14 +685,15 @@ void execute_put_at(const TokenList& tokens, int& pos) {
     int mode = PUT_PSET;
     if (pos < tokens.size && tokens.tokens[pos].type == TokenType::COMMA) {
         pos++;
-        mode = static_cast<int>(parse_relation(tokens, pos).num_val);
+        mode = value_to_int(parse_relation(tokens, pos), "PUT@ mode");
     }
 
     ArrayRef* arr = get_array(array_name);
     if (!arr) throw std::runtime_error("Array not dimensioned");
 
-    int w = static_cast<int>(read_heap_value(arr->start_addr).num_val);
-    int h = static_cast<int>(read_heap_value(arr->start_addr + 8).num_val);
+    // 寸法は BASIC から書き換えられるので、int に入らない値も入りうる
+    int w = value_to_int(read_heap_value(arr->start_addr),     "PUT@ image width");
+    int h = value_to_int(read_heap_value(arr->start_addr + 8), "PUT@ image height");
     if (w <= 0 || h <= 0) return; // GET@ していない配列。描くものが無い
 
     // 画像の寸法は配列の先頭 2 要素そのものなので、BASIC から書き換えられる。
